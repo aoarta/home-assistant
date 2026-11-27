@@ -36,7 +36,7 @@ template:
           # fuse_soft_limit_a bleibt. Runter geht es sofort, rauf nur in
           # Schritten von fuse_ramp_step_a alle fuse_ramp_interval_s Sekunden
           # und nur mit 1 A Reserve. Der Killswitch bleibt als letzte Stufe.
-          fuse_soft_limit_a: 31
+          fuse_soft_limit_a: 31.5
           fuse_ramp_step_a: 2
           fuse_ramp_interval_s: 60
           # Phase, an der die einphasige Wallbox haengt: 1, 2 oder 3.

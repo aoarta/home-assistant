@@ -259,13 +259,31 @@ automation:
   # ============================================================
   # MANUAL: fixed-current charging (overrides every strategy).
   # Active whenever ev_manual_charging_current >= 6 A and vehicle != off.
+  #
+  # 2026-11-27: Reglerwert geht SOFORT an die WARP.
+  # Vorher hingen das Setzen des Stroms und der Start an denselben
+  # Bedingungen (Energiegrenze, SoC < 99.5 %). War eine davon nicht
+  # erfuellt - z. B. ev_max_charge_energy = 0, weil ev_charge_by_percent
+  # auf 0 steht -, kam die Reglerbewegung gar nicht an der Wallbox an.
+  # Jetzt:
+  #   A) Regler >= 6 A: Strom (gedeckelt auf wallbox_max_amps und
+  #      Sicherungsschutz) wird sofort gesetzt. Die Energie-/SoC-Bedingungen
+  #      gelten nur noch fuer den START einer nicht laufenden Ladung.
+  #   B) Regler zurueck auf 0: sofortige Uebergabe an die Automatik.
+  #      Sollstrom >= 6 A -> gesetzt; sonst Ladung gestoppt. Vorher lief die
+  #      Wallbox mit dem alten manuellen Strom weiter, bis
+  #      wallbox_stop_on_idle nach 2 min eingriff (ggf. aus dem Netz).
+  # queued statt restart: ein Minutentakt darf die Uebergabe (2 s Wartezeit)
+  # nicht abbrechen. Jeder Lauf liest den aktuellen Reglerstand neu.
   # ============================================================
   - alias: "Wallbox: Manual fixed-current charging"
     id: wallbox_manual_charge
-    mode: restart
+    mode: queued
+    max: 5
     triggers:
       - trigger: state
         entity_id: input_number.ev_manual_charging_current
+        id: slider
       - trigger: state
         entity_id: binary_sensor.warp3_2ita_cable
         to: "on"
@@ -284,9 +302,6 @@ automation:
       - condition: state
         entity_id: binary_sensor.warp3_2ita_cable
         state: "on"
-      - condition: numeric_state
-        entity_id: input_number.ev_manual_charging_current
-        above: 5 # >= 6 A => manual mode active
       # Block when vehicle mode is off.
       - condition: template
         value_template: "{{ not is_state('input_select.ev_vehicle_mode', 'off') }}"
@@ -294,69 +309,118 @@ automation:
       - condition: state
         entity_id: input_boolean.ev_killswitch
         state: "off"
-      # Do not (re)start once the per-session energy limit is reached.
-      # Ausnahme Zielzeit-Modus: dort ist der Live-SoC die Wahrheit, nicht
-      # die Session-Energie (gleiche Begruendung wie in
-      # wallbox_stop_on_limit_or_off). ev_max_charge_energy haengt ueber
-      # ev_charge_by_percent am SoC beim Anstecken - nach einer
-      # BLE-Nachkalibrierung driftet es weg und die Ladung liesse sich
-      # nicht mehr starten, obwohl der Ziel-SoC noch fehlt.
-      #
-      # Ausnahme Ladeziel 100 %: dann gibt es keine berechnete Obergrenze
-      # mehr, die Ladung laeuft bis Fahrzeug/Wallbox selbst abschalten.
-      # Ohne diese Ausnahme koennte nach einer PV-Pause nicht mehr
-      # gestartet werden, sobald die (ungenaue) Energiegrenze einmal
-      # erreicht wurde.
-      - condition: template
-        value_template: >-
-          {{ is_state('input_select.ev_charge_mode', 'target_time')
-             or states('input_number.ev_charge_to_percent') | float(0) >= 100
-             or states('sensor.ev_session_energy') | float(0)
-                < states('sensor.ev_max_charge_energy') | float(0) }}
-      # Fahrzeug nicht schon voll (2026-11-16). Bei Ladeziel 100 % greift
-      # keine Energiegrenze - war das Fahrzeug voll und nahm nichts mehr ab,
-      # wurde jede Minute neu gestartet (samt Logbuch-Eintrag).
-      # Meldet der hochgerechnete SoC zu frueh 100 %, korrigiert ihn der
-      # naechste BLE-Wert (ev_soc.yaml), danach startet es wieder.
-      - condition: template
-        value_template: >-
-          {% set v = states('input_select.ev_vehicle_mode') %}
-          {% set e = 'sensor.zero_sr_soc' if v == 'zero' else 'sensor.honda_e_soc' %}
-          {{ states(e) | float(0) < 99.5 }}
     variables:
+      manual_set: "{{ states('input_number.ev_manual_charging_current') | int(0) }}"
       # Deckel auf wallbox_max_amps: der Slider laesst bis 32 A zu.
       # Dazu der Sicherungsschutz (2026-11-21); unter 6 A -> 0 = pausieren.
       manual_amps: >-
         {% set mx = state_attr('sensor.global_parameter', 'wallbox_max_amps') | int(16) %}
-        {% set a = [ states('input_number.ev_manual_charging_current') | int(0), mx,
+        {% set a = [ manual_set, mx,
                      states('sensor.ev_fuse_limit_current') | int(mx) ] | min %}
         {{ a if a >= 6 else 0 }}
       current_amps: "{{ states('number.warp3_2ita_globalcurrent') | int(0) }}"
       is_charging: "{{ is_state('binary_sensor.warp3_2ita_charging', 'on') }}"
     actions:
-      # Apply the manual current if it differs from the current target.
-      - if:
-          - "{{ manual_amps != current_amps }}"
-        then:
-          - action: number.set_value
-            target:
-              entity_id: number.warp3_2ita_globalcurrent
-            data:
-              value: "{{ manual_amps }}"
-      # Start the wallbox if it is not already charging
-      # (nicht, solange der Sicherungsschutz auf 0 A drosselt).
-      - if:
-          - "{{ not is_charging and manual_amps >= 6 }}"
-        then:
-          - delay:
-              milliseconds: 500
-          - action: button.press
-            target:
-              entity_id: button.warp3_2ita_startcharge
-          - action: logbook.log
-            data:
-              name: "Wallbox"
-              message: "Manual charging started at {{ manual_amps }} A."
+      - choose:
+          # ---------------------------------------------------------
+          # A) Manuell aktiv: Strom sofort setzen, ggf. starten
+          # ---------------------------------------------------------
+          - conditions:
+              - condition: template
+                value_template: "{{ manual_set >= 6 }}"
+            sequence:
+              # Ohne weitere Bedingungen - der Regler gilt sofort.
+              - if:
+                  - "{{ manual_amps != current_amps }}"
+                then:
+                  - action: number.set_value
+                    target:
+                      entity_id: number.warp3_2ita_globalcurrent
+                    data:
+                      value: "{{ manual_amps }}"
+              # Start nur, wenn nicht schon geladen wird und die
+              # Start-Bedingungen erfuellt sind (nicht, solange der
+              # Sicherungsschutz auf 0 A drosselt).
+              - if:
+                  - "{{ not is_charging and manual_amps >= 6 }}"
+                  # Energiegrenze noch nicht erreicht.
+                  # Ausnahme Zielzeit-Modus: dort ist der Live-SoC die
+                  # Wahrheit, nicht die Session-Energie (siehe
+                  # wallbox_stop_on_limit_or_off). Ausnahme Ladeziel 100 %:
+                  # keine berechnete Obergrenze, Ende bestimmen
+                  # Fahrzeug/Wallbox.
+                  - condition: template
+                    value_template: >-
+                      {{ is_state('input_select.ev_charge_mode', 'target_time')
+                         or states('input_number.ev_charge_to_percent') | float(0) >= 100
+                         or states('sensor.ev_session_energy') | float(0)
+                            < states('sensor.ev_max_charge_energy') | float(0) }}
+                  # Fahrzeug nicht schon voll (2026-11-16) - sonst Neustart
+                  # jede Minute bei Ladeziel 100 %. Ein zu frueh gemeldetes
+                  # 100 % korrigiert der naechste BLE-Wert (ev_soc.yaml).
+                  - condition: template
+                    value_template: >-
+                      {% set v = states('input_select.ev_vehicle_mode') %}
+                      {% set e = 'sensor.zero_sr_soc' if v == 'zero' else 'sensor.honda_e_soc' %}
+                      {{ states(e) | float(0) < 99.5 }}
+                then:
+                  - delay:
+                      milliseconds: 500
+                  - action: button.press
+                    target:
+                      entity_id: button.warp3_2ita_startcharge
+                  - action: logbook.log
+                    data:
+                      name: "Wallbox"
+                      message: "Manual charging started at {{ manual_amps }} A."
+
+          # ---------------------------------------------------------
+          # B) Regler von >= 6 A auf 0 zurueck: an Automatik uebergeben
+          #    (Werte 1-5 A setzt wallbox_correct_manual_current auf 0,
+          #    der Lauf von 1-5 -> 0 tut hier nichts mehr.)
+          # ---------------------------------------------------------
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {{ trigger.id == 'slider'
+                     and manual_set < 6
+                     and is_charging
+                     and trigger.from_state is not none
+                     and trigger.from_state.state | float(0) >= 6 }}
+            sequence:
+              # Sollstrom-Sensor neu rechnen lassen (triggert selbst auf
+              # den Regler).
+              - delay:
+                  seconds: 2
+              - variables:
+                  auto_amps: "{{ states('sensor.ev_target_charging_current') | int(0) }}"
+              - if:
+                  - "{{ auto_amps >= 6 }}"
+                then:
+                  - if:
+                      - "{{ auto_amps != states('number.warp3_2ita_globalcurrent') | int(0) }}"
+                    then:
+                      - action: number.set_value
+                        target:
+                          entity_id: number.warp3_2ita_globalcurrent
+                        data:
+                          value: "{{ auto_amps }}"
+                  - action: logbook.log
+                    data:
+                      name: "Wallbox"
+                      message: >-
+                        Manuell beendet -- Automatik
+                        '{{ states('input_select.ev_charge_mode') }}' uebernimmt mit {{ auto_amps }} A.
+                else:
+                  - action: button.press
+                    target:
+                      entity_id: button.warp3_2ita_stopcharge
+                  - action: logbook.log
+                    data:
+                      name: "Wallbox"
+                      message: >-
+                        Manuell beendet -- Automatik
+                        '{{ states('input_select.ev_charge_mode') }}' liefert 0 A, Ladung gestoppt.
 
   # ============================================================
   # UNIVERSAL START: Starts charging immediately on user interaction
