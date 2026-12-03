@@ -2,15 +2,6 @@
 # PV surplus wallbox charging (WARP3) - Inputs
 # ============================================================
 
-input_boolean:
-  # Killswitch Hauptsicherung (ev_automations.yaml): gesetzt von
-  # ev_killswitch_hauptsicherung, geloescht von ev_killswitch_freigabe.
-  # Solange "on", startet keine Ladung - auch keine manuelle.
-  # Kein initial: eine ausgeloeste Sperre ueberlebt einen Neustart.
-  ev_killswitch:
-    name: "EV Killswitch Hauptsicherung"
-    icon: mdi:fuse-alert
-
 input_select:
   ev_vehicle_mode:
     name: "EV Vehicle Mode"

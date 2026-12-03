@@ -26,7 +26,6 @@
 # Einmal erreicht, haelt ein Merker (Attribut paced_latch) die Phase "paced"
 # bis Ziel, Abstecken oder Moduswechsel - ohne ihn fiel sie nach dem Start
 # sofort wieder heraus (Begruendung beim Attribut). Kein Helper noetig.
-# Killswitch Hauptsicherung (input_boolean.ev_killswitch) -> immer 0 A.
 # ============================================================
 
 template:
@@ -95,9 +94,8 @@ template:
   # Wird in "EV Target Charging Current" (alle Modi, auch manuell) und in
   # wallbox_manual_charge angewandt; "Wallbox: Sicherungsschutz drosseln"
   # in ev_automations.yaml setzt die Wallbox bei Bedarf sofort herunter.
-  # Fehlen die Zaehlerwerte, bleibt der letzte Wert stehen - der Killswitch
-  # arbeitet davon unabhaengig weiter.
-  # abs() wie im Killswitch: bei Einspeisung liegt der Phasenstrom hoechstens
+  # Fehlen die Zaehlerwerte, bleibt der letzte Wert stehen.
+  # abs(): bei Einspeisung liegt der Phasenstrom hoechstens
   # bei der PV-Leistung je Phase (~14 A), das stoert nicht.
   # ----------------------------------------------------------
   - triggers:
@@ -186,7 +184,6 @@ template:
           - input_select.ev_charge_mode
           - input_select.ev_vehicle_mode
           - input_number.ev_manual_charging_current
-          - input_boolean.ev_killswitch
           # Sicherungsschutz - Drosselung muss sofort durchschlagen
           - sensor.ev_fuse_limit_current
           # Budget-Laden (Modus 4)
@@ -208,7 +205,7 @@ template:
       volt: "{{ states('sensor.smart_meter_ts_65a_3_spannung_l2') | float(235) }}"
       max_amps: "{{ state_attr('sensor.global_parameter', 'wallbox_max_amps') | float(16) }}"
       # Sicherungsschutz: Obergrenze fuer ALLE Modi (auch manuell).
-      # Faellt der Sensor aus, gilt wallbox_max_amps - der Killswitch bleibt.
+      # Faellt der Sensor aus, gilt wallbox_max_amps.
       fuse_cap: "{{ states('sensor.ev_fuse_limit_current') | int(max_amps | int) }}"
 
       # Sind die Speicherleistungen gerade ueberhaupt gueltig?
@@ -412,8 +409,7 @@ template:
              Wallbox nicht laden -> 0. #}
           {% set roh %}
           {% set cable = is_state('binary_sensor.warp3_2ita_cable', 'on') %}
-          {# Killswitch Hauptsicherung sperrt alle Modi, auch manuell #}
-          {% if vehicle == 'off' or not cable or is_state('input_boolean.ev_killswitch', 'on') %}
+          {% if vehicle == 'off' or not cable %}
             0
           {% else %}
             {% set manual = states('input_number.ev_manual_charging_current') | int(0) %}
