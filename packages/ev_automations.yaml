@@ -97,11 +97,11 @@ automation:
       - condition: template
         value_template: >-
           {{ is_number(states('sensor.ev_fuse_limit_current'))
-             and states('number.warp3_2ita_globalcurrent') | int(0)
-                 > states('sensor.ev_fuse_limit_current') | int(0) }}
+             and states('number.warp3_2ita_globalcurrent') | float(0)
+                 > states('sensor.ev_fuse_limit_current') | float(0) }}
     variables:
-      cap: "{{ states('sensor.ev_fuse_limit_current') | int(0) }}"
-      alt: "{{ states('number.warp3_2ita_globalcurrent') | int(0) }}"
+      cap: "{{ states('sensor.ev_fuse_limit_current') | float(0) }}"
+      alt: "{{ states('number.warp3_2ita_globalcurrent') | float(0) }}"
       neu: "{{ cap if cap >= 6 else 0 }}"
     actions:
       - action: number.set_value
@@ -171,15 +171,16 @@ automation:
       - condition: template
         value_template: "{{ not is_state('input_select.ev_vehicle_mode', 'off') }}"
     variables:
-      manual_set: "{{ states('input_number.ev_manual_charging_current') | int(0) }}"
+      manual_set: "{{ states('input_number.ev_manual_charging_current') | float(0) }}"
       # Deckel auf wallbox_max_amps: der Slider laesst bis 32 A zu.
       # Dazu der Sicherungsschutz (2026-11-21); unter 6 A -> 0 = pausieren.
+      # float statt int (2026-12-06): z. B. 6.5 A bleibt 6.5 A.
       manual_amps: >-
-        {% set mx = state_attr('sensor.global_parameter', 'wallbox_max_amps') | int(16) %}
+        {% set mx = state_attr('sensor.global_parameter', 'wallbox_max_amps') | float(16) %}
         {% set a = [ manual_set, mx,
-                     states('sensor.ev_fuse_limit_current') | int(mx) ] | min %}
-        {{ a if a >= 6 else 0 }}
-      current_amps: "{{ states('number.warp3_2ita_globalcurrent') | int(0) }}"
+                     states('sensor.ev_fuse_limit_current') | float(mx) ] | min %}
+        {{ a | round(2) if a >= 6 else 0 }}
+      current_amps: "{{ states('number.warp3_2ita_globalcurrent') | float(0) }}"
       is_charging: "{{ is_state('binary_sensor.warp3_2ita_charging', 'on') }}"
     actions:
       - choose:
@@ -192,7 +193,7 @@ automation:
             sequence:
               # Ohne weitere Bedingungen - der Regler gilt sofort.
               - if:
-                  - "{{ manual_amps != current_amps }}"
+                  - "{{ (manual_amps - current_amps) | abs > 0.01 }}"
                 then:
                   - action: number.set_value
                     target:
@@ -254,12 +255,12 @@ automation:
               - delay:
                   seconds: 2
               - variables:
-                  auto_amps: "{{ states('sensor.ev_target_charging_current') | int(0) }}"
+                  auto_amps: "{{ states('sensor.ev_target_charging_current') | float(0) }}"
               - if:
                   - "{{ auto_amps >= 6 }}"
                 then:
                   - if:
-                      - "{{ auto_amps != states('number.warp3_2ita_globalcurrent') | int(0) }}"
+                      - "{{ (auto_amps - states('number.warp3_2ita_globalcurrent') | float(0)) | abs > 0.01 }}"
                     then:
                       - action: number.set_value
                         target:
@@ -359,12 +360,12 @@ automation:
       # 1. Wait a moment to let the target sensor calculate the correct current after triggers
       - delay:
           seconds: 2
-      # 2. Set the target current (ensuring we force float to int correctly)
+      # 2. Set the target current (mit Nachkommastellen, 2026-12-06)
       - action: number.set_value
         target:
           entity_id: number.warp3_2ita_globalcurrent
         data:
-          value: "{{ states('sensor.ev_target_charging_current') | int(6) }}"
+          value: "{{ states('sensor.ev_target_charging_current') | float(6) }}"
       # 3. Wait briefly for the wallbox to register the current limit
       - delay:
           milliseconds: 500
@@ -402,14 +403,20 @@ automation:
       - condition: numeric_state
         entity_id: input_number.ev_manual_charging_current
         below: 6
+    # Totband (2026-12-06): mit 0.1-A-Schritten waere der Sollwert praktisch
+    # nie exakt gleich dem Ist-Wert - die Schleife liefe endlos und jede
+    # Mini-Schwankung ginge an die Wallbox. Gesendet wird erst ab
+    # wallbox_current_deadband_a Abweichung.
+    variables:
+      deadband: "{{ state_attr('sensor.global_parameter', 'wallbox_current_deadband_a') | float(0.2) }}"
     actions:
       - repeat:
           sequence:
             - variables:
-                target_amps: "{{ states('sensor.ev_target_charging_current') | int(6) }}"
-                current_amps: "{{ states('number.warp3_2ita_globalcurrent') | int(0) }}"
+                target_amps: "{{ states('sensor.ev_target_charging_current') | float(6) }}"
+                current_amps: "{{ states('number.warp3_2ita_globalcurrent') | float(0) }}"
             - condition: template
-              value_template: "{{ target_amps != current_amps }}"
+              value_template: "{{ (target_amps - current_amps) | abs >= deadband }}"
             - action: number.set_value
               target:
                 entity_id: number.warp3_2ita_globalcurrent
@@ -420,7 +427,9 @@ automation:
           # Wiederholt die Schleife so lange, wie der Ist-Wert noch nicht dem aktuellen Target entspricht
           until:
             - condition: template
-              value_template: "{{ states('sensor.ev_target_charging_current') | int(6) == states('number.warp3_2ita_globalcurrent') | int(0) }}"
+              value_template: >-
+                {{ (states('sensor.ev_target_charging_current') | float(6)
+                    - states('number.warp3_2ita_globalcurrent') | float(0)) | abs < deadband }}
 
   # ============================================================
   # STOP (idle): target current dropped below 6 A for 2 minutes.
@@ -459,7 +468,7 @@ automation:
         value_template: >-
           {% set s = states.sensor.ev_target_charging_current %}
           {{ trigger.id != 'catchup'
-             or (s is not none and is_number(s.state) and s.state | int(0) < 6
+             or (s is not none and is_number(s.state) and s.state | float(0) < 6
                  and (now() - s.last_changed).total_seconds() > 120) }}
     actions:
       - action: button.press

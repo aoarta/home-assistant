@@ -41,7 +41,8 @@ input_number:
     initial: 0
     min: 0
     max: 32
-    step: 1
+    # 0.1 A (2026-12-06): die WARP nimmt Nachkommastellen an
+    step: 0.1
     unit_of_measurement: "A"
     icon: mdi:car-speed-limiter
 

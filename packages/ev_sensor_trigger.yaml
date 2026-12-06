@@ -204,9 +204,12 @@ template:
       venus3: "{{ states('sensor.marstek_venus_3_ac_power_glatt') | float(0) if is_state('binary_sensor.venus_3_vorhanden', 'on') else 0 }}"
       volt: "{{ states('sensor.smart_meter_ts_65a_3_spannung_l2') | float(235) }}"
       max_amps: "{{ state_attr('sensor.global_parameter', 'wallbox_max_amps') | float(16) }}"
+      # Aufloesung des Sollstroms in A (2026-12-06). Alle Stroeme werden auf
+      # dieses Raster ABGERUNDET. Fehlt der Parameter: 1 A wie frueher.
+      step_a: "{{ [state_attr('sensor.global_parameter', 'wallbox_current_step_a') | float(1), 0.01] | max }}"
       # Sicherungsschutz: Obergrenze fuer ALLE Modi (auch manuell).
       # Faellt der Sensor aus, gilt wallbox_max_amps.
-      fuse_cap: "{{ states('sensor.ev_fuse_limit_current') | int(max_amps | int) }}"
+      fuse_cap: "{{ states('sensor.ev_fuse_limit_current') | float(max_amps) }}"
 
       # Sind die Speicherleistungen gerade ueberhaupt gueltig?
       # Ohne diesen Guard wurden fehlende Werte als 0 W gelesen: entladen
@@ -246,12 +249,15 @@ template:
         {{ (charger_power - power_from_net
             - ([venus1, 0] | max) - ([venus2, 0] | max) - ([venus3, 0] | max)) if marstek_ok else 0 }}
 
+      # 2026-12-06: auf step_a abgerundet statt "+0.2 A und ganzzahlig" -
+      # das +0.2 war bei 1-A-Schritten ein Aufrunden ab x.8 A, bei 0.1 A
+      # waere es nur noch Netzbezug.
       amps_ev_first: >-
-        {% set a = (surplus_ev_first_w / volt + 0.2) | int %}
-        {{ [a, max_amps] | min | int if a >= 6 else 0 }}
+        {% set a = ((surplus_ev_first_w / volt) / step_a) | round(0, 'floor') * step_a %}
+        {{ ([a, max_amps] | min) | round(2) if a >= 6 else 0 }}
       amps_bat_first: >-
-        {% set a = (surplus_bat_first_w / volt + 0.2) | int %}
-        {{ [a, max_amps] | min | int if a >= 6 else 0 }}
+        {% set a = ((surplus_bat_first_w / volt) / step_a) | round(0, 'floor') * step_a %}
+        {{ ([a, max_amps] | min) | round(2) if a >= 6 else 0 }}
 
       # ----- Fahrzeug-Kenndaten --------------------------------------
       vehicle: "{{ states('input_select.ev_vehicle_mode') }}"
@@ -339,8 +345,8 @@ template:
         {% if ev_bat_discharge_w > 0 and ev_budget_kwh > thr %}
           {% set p = surplus_ev_first_w + ev_bat_discharge_w %}
           {% if ev_pmax_vehicle > 0 %}{% set p = [p, ev_pmax_vehicle] | min %}{% endif %}
-          {% set a = (p / volt) | int %}
-          {{ [a, max_amps | int] | min if a >= 6 else 0 }}
+          {% set a = ((p / volt) / step_a) | round(0, 'floor') * step_a %}
+          {{ ([a, max_amps] | min) | round(2) if a >= 6 else 0 }}
         {% else %}
           0
         {% endif %}
@@ -352,8 +358,9 @@ template:
              max_amps * volt,
              state_attr('sensor.global_parameter','battery_paced_power_w') | float(4500)] | min }}
       ev_power_full_w: "{{ [ev_pmax_vehicle, max_amps * volt] | min }}"
-      ev_amps_paced: "{{ [(ev_power_paced_w / volt) | round(0) | int, max_amps | int] | min }}"
-      ev_amps_full: "{{ [(ev_power_full_w / volt) | round(0) | int, max_amps | int] | min }}"
+      # abgerundet aufs Raster: der Strom bleibt unter der Sollleistung
+      ev_amps_paced: "{{ ([((ev_power_paced_w / volt) / step_a) | round(0, 'floor') * step_a, max_amps] | min) | round(2) }}"
+      ev_amps_full: "{{ ([((ev_power_full_w / volt) / step_a) | round(0, 'floor') * step_a, max_amps] | min) | round(2) }}"
 
       # Planungsleistungen - bewusst pessimistischer als die Sollwerte,
       # dadurch rastet die Startbedingung nach dem Ausloesen von selbst ein.
@@ -412,13 +419,13 @@ template:
           {% if vehicle == 'off' or not cable %}
             0
           {% else %}
-            {% set manual = states('input_number.ev_manual_charging_current') | int(0) %}
+            {% set manual = states('input_number.ev_manual_charging_current') | float(0) %}
             {% if manual >= 6 %}
-              {{ [manual, max_amps | int] | min }}
+              {{ [manual, max_amps] | min }}
             {% else %}
               {% set mode = states('input_select.ev_charge_mode') %}
-              {% set surplus_ev_first_amps = amps_ev_first | int(0) %}
-              {% set surplus_bat_first_amps = amps_bat_first | int(0) %}
+              {% set surplus_ev_first_amps = amps_ev_first | float(0) %}
+              {% set surplus_bat_first_amps = amps_bat_first | float(0) %}
               {% set soc = states('sensor.battery_soc_total') | float(0) %}
 
               {# --- MODUS 1: PV-Ueberschuss Fahrzeug priorisiert --- #}
@@ -449,7 +456,8 @@ template:
                   {# das Auto bekommt mindestens die Haelfte, mindestens aber das,     #}
                   {# was nach der Hausbatterie uebrig bleibt. Falls du wirklich        #}
                   {# deckeln wolltest, gehoert hier min() statt max() hin.             #}
-                  {% set half_amps = [ (surplus_ev_first_amps / 2) | int, surplus_bat_first_amps ] | max %}
+                  {% set half_amps = [ ((surplus_ev_first_amps / 2) / step_a) | round(0, 'floor') * step_a,
+                                       surplus_bat_first_amps ] | max %}
                   {{ half_amps if half_amps >= 6 else 0 }}
                 {% endif %}
 
@@ -458,7 +466,7 @@ template:
                 {# Budget reicht: so schnell wie ohne Netzbezug moeglich.
                    Budget weg: nur, was die Speicher nicht mehr aufnehmen -
                    sonst ginge PV ins Auto, die nachts im Speicher fehlt. #}
-                {{ [amps_budget | int(0), surplus_bat_first_amps] | max }}
+                {{ [amps_budget | float(0), surplus_bat_first_amps] | max }}
 
               {# --- MODUS 5: Mind. 1.3 kW (6 A) / Max PV-Ueberschuss, ohne Batterieschutz --- #}
               {% elif mode == 'min_6a_floor_grid' %}
@@ -476,7 +484,7 @@ template:
                 {% elif ev_phase == 'paced' or this.attributes.get('paced_latch', false) | bool(false) %}
                   {# Batterietempo - oder mehr, falls die Sonne mehr hergibt.
                      Nach dem Start haelt der Merker paced_latch die Phase. #}
-                  {{ [[ev_amps_paced, surplus_ev_first_amps] | max, max_amps | int] | min }}
+                  {{ [[ev_amps_paced, surplus_ev_first_amps] | max, max_amps] | min }}
                 {% elif ev_soc < pv_cap %}
                   {# davor: nur geschenkte Energie, gedeckelt auf 85 % #}
                   {{ surplus_ev_first_amps }}
@@ -490,8 +498,9 @@ template:
             {% endif %}
           {% endif %}
           {% endset %}
-          {% set a = [roh | trim | int(0), fuse_cap | int(0)] | min %}
-          {{ a if a >= 6 else 0 }}
+          {# float statt int (2026-12-06): Nachkommastellen bleiben erhalten #}
+          {% set a = [roh | trim | float(0), fuse_cap | float(0)] | min %}
+          {{ a | round(2) if a >= 6 else 0 }}
         attributes:
           charge_mode: "{{ states('input_select.ev_charge_mode') }}"
           # Obergrenze aus dem Sicherungsschutz (sensor.ev_fuse_limit_current)

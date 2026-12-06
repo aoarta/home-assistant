@@ -25,6 +25,14 @@ template:
 
           # Wallbox
           wallbox_max_amps: 32
+          # Aufloesung des Ladestroms (2026-12-06). number.warp3_2ita_globalcurrent
+          # schreibt per MQTT auf evse/external_current und rechnet A * 1000 -> mA,
+          # die WARP nimmt also Nachkommastellen an (6.0 bis 32.0 A).
+          # 0.1 A ~ 23 W. 1 = altes Verhalten (ganze Ampere).
+          wallbox_current_step_a: 0.1
+          # Totband fuers Nachfuehren (wallbox_track_target): kleinere
+          # Aenderungen des Sollstroms werden nicht an die Wallbox geschickt.
+          wallbox_current_deadband_a: 0.2
 
           # SICHERUNGSSCHUTZ - Drosselung (2026-11-21; Killswitch entfernt 2026-11-30)
           # sensor.ev_fuse_limit_current (ev_sensor_trigger.yaml) rechnet, wie
