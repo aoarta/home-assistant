@@ -17,7 +17,7 @@ template:
 
           # batteries: safety
           lowest_soc: 12 # below that emergency start
-          stop_soc: 15
+          stop_soc: 20
 
           # battery care
           override_soc_days: 5
