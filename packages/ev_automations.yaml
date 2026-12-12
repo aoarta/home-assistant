@@ -463,6 +463,12 @@ automation:
       - condition: numeric_state
         entity_id: input_number.ev_manual_charging_current
         below: 6
+      # Startschutz (2026-12-12): in den ersten 5 min nach Neustart/Reload
+      # nicht stoppen - der Sollstrom ist dann oft nur mangels Daten 0 A.
+      # Ist er danach wirklich noch unter 6 A, stoppt der Nachzuegler.
+      - condition: state
+        entity_id: binary_sensor.ha_startup_done
+        state: "on"
       # Nachzuegler: Sollwert seit mindestens 2 min unter 6 A
       - condition: template
         value_template: >-

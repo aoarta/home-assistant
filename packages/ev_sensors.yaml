@@ -35,7 +35,11 @@ template:
           {% set meter = states('sensor.warp3_2ita_energyabs') | float(-1) %}
           {% set start = states('input_number.ev_session_start_energy_kwh') | float(-1) %}
           {% if meter < 0 or start < 0 %}
-            0
+            {# Zaehler beim Neustart noch nicht da (2026-12-12): letzten
+               Wert halten statt auf 0 zu fallen - sonst springt die
+               Session-Energie 0 -> alt (total_increasing zaehlt das als
+               Reset) und die Energiegrenze greift kurz falsch. #}
+            {{ this.state | float(0) }}
           {% else %}
             {{ [meter - start, 0] | max | round(3) }}
           {% endif %}
@@ -108,6 +112,16 @@ template:
           {% endif %}
 
   - binary_sensor:
+      # Startschutz (2026-12-12): erst 5 min nach dem Start (bzw. nach
+      # "Template-Entitaeten neu laden") "on". Bis dahin fehlen oft noch
+      # Marstek-/Zaehlerwerte, marstek_ok ist false und der Sollstrom
+      # steht auf 0 A - wallbox_stop_on_idle wuerde eine laufende Ladung
+      # abbrechen. Nicht wiederhergestellt, startet also immer bei unknown.
+      - name: "HA Startup Done"
+        unique_id: ha_startup_done
+        delay_on: "00:05:00"
+        state: "{{ true }}"
+
       - name: "Zero SR connected"
         unique_id: zero_sr_connected
         device_class: plug

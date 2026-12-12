@@ -505,7 +505,12 @@ template:
         {% set zero = {'v1': 0, 'v2': 0, 'v3': 0} %}
         {# Preissteuerung: Entladen lohnt nicht, wenn die Verguetung ueber
            dem vermiedenen Bezugspreis liegt. #}
-        {% set kein_entladen = is_state('binary_sensor.entladen_sperren', 'on') %}
+        {# Waehrend einer Zwangsladung (manual_charge_power > 0: Wartung oder
+           Preis-Netzladen) nicht entladen (2026-12-12). Sonst entlaedt ein
+           schon voller Speicher ins Haus, waehrend die anderen aus dem Netz
+           laden, und muss danach noch einmal voll geladen werden. #}
+        {% set kein_entladen = is_state('binary_sensor.entladen_sperren', 'on')
+                               or states('input_number.manual_charge_power') | float(0) > 0 %}
         {% set total = 0 if kein_entladen else [raw, 0] | max | round(0) | int(0) %}
 
         {% if total > 0 %}
@@ -1340,8 +1345,13 @@ automation:
           {% set ns = namespace(ages=[0]) %}
           {% for n in ['1', '2', '3'] if is_state('binary_sensor.venus_' ~ n ~ '_vorhanden', 'on') %}
             {% set e = 'input_datetime.venus_' ~ n ~ '_last_full' %}
-            {% set ns.ages = ns.ages + [(now_ts - as_timestamp(states(e), now_ts)) if has_value(e) else 0] %}
+            {% set t = as_timestamp(states(e), 0) if has_value(e) else 0 %}
+            {% set ns.ages = ns.ages + [(now_ts - t) if t > 1704067200 else 0] %}
           {% endfor %}
+          {# Plausibilitaet (2026-12-12): wird input_datetime.venus_X_last_full beim
+             Neustart nicht wiederhergestellt, steht er auf 1970-01-01 -> Alter
+             ~56 Jahre -> Wartung "faellig". Zeitstempel vor 2024 gelten als
+             unbekannt (Alter 0), genau wie ein fehlender Wert. #}
           {{ ns.ages | max > days * 86400 }}
       # Nicht neu setzen, wenn schon eine Ladung laeuft.
       - condition: numeric_state
@@ -1370,17 +1380,41 @@ automation:
           - sensor.marstek_venus_2_soc
           - sensor.marstek_venus_3_soc
         above: 99.5
+      # 2026-12-12: auch die Zeitstempel und der Neustart loesen aus
+      - trigger: state
+        entity_id:
+          - input_datetime.venus_1_last_full
+          - input_datetime.venus_2_last_full
+          - input_datetime.venus_3_last_full
+      - trigger: homeassistant
+        event: start
     conditions:
       - condition: numeric_state
         entity_id: input_number.manual_charge_power
         above: 0
-      # Alle VORHANDENEN Speicher voll (Hardware-SOC > 99.5).
+      # Preis-Netzladen nicht abbrechen - das beendet sich selbst.
+      - condition: state
+        entity_id: input_boolean.price_grid_charge_active
+        state: "off"
+      # Jeder VORHANDENE Speicher ist jetzt voll (Hardware-SOC > 99.5)
+      # ODER war in den letzten 12 h voll (venus_X_last_full).
+      # FIX 2026-12-12: vorher nur der Live-SOC. Am 11.12. waren um 21:42
+      # alle drei voll, manual_charge_power blieb aber auf 1000. Die vollen
+      # Speicher bekamen in charge_map 0 W und entluden ueber discharge_map.
+      # Nach dem Neustart um 23:06 lagen die Hardware-SOCs unter 99.5 ->
+      # alle drei luden wieder mit 1000 W. Die Wartung laeuft nur nachts
+      # und startet erst, wenn last_full > battery_care_days alt ist -
+      # "voll in den letzten 12 h" heisst also: in DIESER Wartung voll.
       - condition: template
         value_template: >-
+          {% set now_ts = as_timestamp(now()) %}
           {% set ns = namespace(all=true, n=0) %}
           {% for n in ['1', '2', '3'] if is_state('binary_sensor.venus_' ~ n ~ '_vorhanden', 'on') %}
             {% set ns.n = ns.n + 1 %}
-            {% if states('sensor.marstek_venus_' ~ n ~ '_soc') | float(0) <= 99.5 %}{% set ns.all = false %}{% endif %}
+            {% set hw_voll = states('sensor.marstek_venus_' ~ n ~ '_soc') | float(0) > 99.5 %}
+            {% set t = as_timestamp(states('input_datetime.venus_' ~ n ~ '_last_full'), 0) %}
+            {% set kuerzlich = t > 1704067200 and (now_ts - t) < 12 * 3600 %}
+            {% if not (hw_voll or kuerzlich) %}{% set ns.all = false %}{% endif %}
           {% endfor %}
           {{ ns.all and ns.n > 0 }}
     actions:
@@ -1389,6 +1423,10 @@ automation:
           entity_id: input_number.manual_charge_power
         data:
           value: 0
+      - action: logbook.log
+        data:
+          name: "Battery Maintenance"
+          message: "Wartungsladung beendet - alle vorhandenen Venus voll."
 
   # Harter Abbruch am Morgen. Ohne den haengt manual_charge_power bei
   # einer defekten Zelle, einem haengenden SOC-Sensor oder einem
@@ -1518,8 +1556,13 @@ automation:
                   {% set ns = namespace(ages=[0]) %}
                   {% for n in ['1', '2', '3'] if is_state('binary_sensor.venus_' ~ n ~ '_vorhanden', 'on') %}
                     {% set e = 'input_datetime.venus_' ~ n ~ '_last_full' %}
-                    {% set ns.ages = ns.ages + [(now_ts - as_timestamp(states(e), 0)) if has_value(e) else 0] %}
+                    {% set t = as_timestamp(states(e), 0) if has_value(e) else 0 %}
+                    {% set ns.ages = ns.ages + [(now_ts - t) if t > 1704067200 else 0] %}
                   {% endfor %}
+                  {# Plausibilitaet (2026-12-12): wird input_datetime.venus_X_last_full beim
+                     Neustart nicht wiederhergestellt, steht er auf 1970-01-01 -> Alter
+                     ~56 Jahre -> Wartung "faellig". Zeitstempel vor 2024 gelten als
+                     unbekannt (Alter 0), genau wie ein fehlender Wert. #}
                   {{ ns.ages | max > days * 86400 }}
             sequence:
               - action: input_datetime.set_datetime

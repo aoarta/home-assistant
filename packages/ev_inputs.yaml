@@ -38,7 +38,10 @@ input_datetime:
 input_number:
   ev_manual_charging_current:
     name: "EV Manual Charging Current (0 = Automatic)"
-    initial: 0
+    # KEIN initial (2026-12-12): mit initial: 0 wurde der Regler bei jedem
+    # Neustart auf 0 gesetzt -> manuelles Laden brach ab. Ohne initial
+    # stellt HA den letzten Wert wieder her. Beim Abstecken bzw.
+    # Fahrzeug = off setzt ev_manual_current_reset ihn weiterhin auf 0.
     min: 0
     max: 32
     # 0.1 A (2026-12-06): die WARP nimmt Nachkommastellen an
