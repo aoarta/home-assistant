@@ -21,7 +21,7 @@ template:
 
           # battery care
           override_soc_days: 5
-          battery_care_days: 8
+          battery_care_days: 14
 
           # Wallbox
           wallbox_max_amps: 32
@@ -57,7 +57,7 @@ template:
           zero_sr_phases: 1
 
           # Honda e
-          honda_e_capacity: 28.5 # NEU — Honda e: 35,5 kWh brutto
+          honda_e_capacity: 35.5 # NEU — Honda e: 35,5 kWh brutto, 285 kWh netto
           honda_e_charge_efficiency: 0.885 # NEU — anpassen wenn gemessen
           honda_e_max_charge_power: 8000
           honda_e_phases: 1
