@@ -58,7 +58,7 @@ template:
 
           # Honda e
           honda_e_capacity: 28.5 # NEU — Honda e: 35,5 kWh brutto, 28.5 kWh netto
-          honda_e_charge_efficiency: 0.905 # NEU — anpassen wenn gemessen
+          honda_e_charge_efficiency: 0.83 # gemessen 24.12.2026: 11,09 kWh -> +32,4 %
           honda_e_max_charge_power: 8000
           honda_e_phases: 1
 
